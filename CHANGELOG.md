@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added `--forecast_model` CLI argument to choose between `probabilistic_advection` (default) and the full `solarsteps` model. The output variable is named `GHI_<forecast_model>` and the `forecast_model` and `noise_values` global attributes are written to the output file, @KristianHMoller
-- Added `NOISE_METHOD`, `NOISE_WIN_SIZE` and `NOISE_STD_WIN_SIZE` environment variables to configure SolarSTEPS noise, @KristianHMoller
+- Added `--forecast_model` CLI argument to choose between `probabilistic_advection` (default) and the full `solarsteps` model. The output variable is named `GHI_<forecast_model>` and the `forecast_model` and `noise_values` global attributes are written to the output file [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
+- Added `NOISE_METHOD`, `NOISE_WIN_SIZE` and `NOISE_STD_WIN_SIZE` environment variables to configure SolarSTEPS noise [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
 - Added a pytest test suite in `tests/` covering configuration, time handling, geospatial helpers, filename generation, file I/O, validation, the forecast pipeline, the CLI, and end-to-end nowcast runs in `files` mode [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
 - Added a `Tests` GitHub Actions workflow running the suite with coverage on every push and pull request [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
 - Added `pytest` and `pytest-cov` as development dependencies [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
