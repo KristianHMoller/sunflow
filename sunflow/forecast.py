@@ -2,6 +2,7 @@
 from datetime import datetime
 
 import numpy as np
+import pvlib
 import xarray as xr
 from loguru import logger
 from Models.ProbabilisticAdvection import ProbabilisticAdvection
@@ -10,6 +11,66 @@ from pysteps.cascade.bandpass_filters import _gaussweights_1d
 
 from .config import TARGET_SMALLEST_RESOLUTION
 from .geospatial import get_coordinates
+
+
+def make_pvlib_clearsky_dataset(
+    times: list[datetime],
+    latitudes: np.ndarray,
+    longitudes: np.ndarray,
+    variable_name: str,
+) -> xr.Dataset:
+    """Compute a pvlib simplified-Solis clear-sky GHI dataset on a lat/lon grid.
+
+    For each timestep in `times`, solar position is computed at every grid
+    point by repeating the timestamp across all (lat, lon) pairs. The
+    simplified Solis clear-sky model is then applied to the apparent solar
+    elevation to produce global horizontal irradiance (GHI) in W m⁻².
+    Longitudes are normalised to the range [-180, 180] before the solar
+    position calculation.
+
+    Args:
+        times: Ordered list of timezone-aware datetimes for which to
+            compute clear-sky irradiance.
+        latitudes: 1-D array of latitude values in degrees North.
+        longitudes: 1-D array of longitude values in degrees East
+            (values > 180 are wrapped to [-180, 180]).
+
+    Returns:
+        xr.Dataset with a single variable keyed by
+        PVLIB_CLEARSKY_VARIABLE_NAME of shape (time, latitude, longitude)
+        containing GHI in W m⁻². The time coordinate is stored without
+        timezone information.
+    """
+    lon_grid, lat_grid = np.meshgrid(longitudes, latitudes)
+    lon_grid = np.where(lon_grid > 180, lon_grid - 360, lon_grid)
+    flat_latitudes = lat_grid.ravel()
+    flat_longitudes = lon_grid.ravel()
+
+    fields = []
+    for time in times:
+        repeated_times = [time] * len(flat_latitudes)
+        solar_position = pvlib.solarposition.get_solarposition(
+            repeated_times,
+            flat_latitudes,
+            flat_longitudes,
+            method="nrel_numpy",
+        )
+        clearsky = pvlib.clearsky.simplified_solis(solar_position["apparent_elevation"])
+        fields.append(clearsky["ghi"].to_numpy().reshape(lat_grid.shape))
+
+    return xr.Dataset(
+        {
+            variable_name: (
+                ["time", "latitude", "longitude"],
+                np.stack(fields),
+            )
+        },
+        coords={
+            "time": [time.replace(tzinfo=None) for time in times],
+            "latitude": latitudes,
+            "longitude": longitudes,
+        },
+    )
 
 
 def preprocess_data(
@@ -90,7 +151,8 @@ def probabilistic_advection_forecast(
         beta: von Mises noise strength on motion field angle.
 
     Returns:
-        Forecast array of shape (n_steps, lat, lon).
+        Forecast array of shape (n_steps, lat, lon) for deterministic forecasts
+        and (ensemble, n_steps, lat, lon) for multi-member ensemble forecasts.
     """
 
     # Initialize ProbabilisticAdvection with configured noise settings.
@@ -218,8 +280,9 @@ def multiply_clearsky(
             NetCDF variable name in the datasets.
 
     Returns:
-        Solar irradiance forecast array with the same shape as
-        ratio_forecast, in W m⁻².
+        Solar irradiance forecast array with dimensions [ensemble, n_steps, lat, lon] if
+        ratio_forecast has an ensemble dimension, or [1, n_steps, lat, lon] if not,
+        in W m⁻².
 
     Raises:
         RuntimeError: If clearsky data is missing for any forecast timestep.
@@ -293,10 +356,18 @@ def prepend_t0(
         Array of shape (ensemble, forecast_time + 1, lat, lon)
         with the analysis field inserted at index 0 along the time axis.
     """
-    # Prepend timestep 0: current observation (ratio_data[-1]) × clearsky at t=0
+    # Prepend timestep 0: current observation (ratio_data[-1]) × clearsky at t=0.
+    # Assumes ratio_data and clearsky_data were prepared for the same spatial domain.
     sds_cs_t0 = clearsky_data.sel(time=clearsky_t0_time.replace(tzinfo=None))[
         config["nc_variable_names"]["sds_cs"]
     ].values
+    if ratio_data[-1].shape != sds_cs_t0.shape:
+        raise ValueError(
+            "Spatial shape mismatch for t0 prepend: "
+            f"ratio_data[-1] has shape {ratio_data[-1].shape}, "
+            f"but clearsky t0 has shape {sds_cs_t0.shape}. "
+            "Ensure both inputs are fetched/cropped for the same nowcast domain."
+        )
     solar_t0 = ratio_data[-1] * sds_cs_t0
 
     # Broadcast the same t=0 clearsky-based analysis field to all ensembles.
@@ -309,3 +380,30 @@ def prepend_t0(
         axis=1,
     )
     return solar_forecast
+
+
+def compute_ensemble_statistics(
+    forecast: np.ndarray,
+    statistics: list[str],
+) -> dict[str, np.ndarray]:
+    """Compute requested statistics over ensemble members (axis 0)."""
+    logger.info("Computing ensemble statistics...")
+    computed: dict[str, np.ndarray] = {}
+    for statistic in statistics:
+        match statistic:
+            case "median":
+                computed["median"] = np.median(forecast, axis=0, keepdims=True)
+            case "mean":
+                computed["mean"] = np.mean(forecast, axis=0, keepdims=True)
+            case "p10":
+                computed["p10"] = np.percentile(forecast, 10, axis=0, keepdims=True)
+            case "p25":
+                computed["p25"] = np.percentile(forecast, 25, axis=0, keepdims=True)
+            case "p75":
+                computed["p75"] = np.percentile(forecast, 75, axis=0, keepdims=True)
+            case "p90":
+                computed["p90"] = np.percentile(forecast, 90, axis=0, keepdims=True)
+            case _:  # Defensive check; config parsing validates these values.
+                raise ValueError(f"Unsupported ensemble statistic: {statistic}")
+
+    return computed

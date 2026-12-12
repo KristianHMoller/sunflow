@@ -1,7 +1,7 @@
 [project]
 name = "sunflow"
-version = "1.0.0"
-description = "Solar nowcasting using probabilistic advection with KNMI/DWD satellite data"
+version = "1.4.0"
+description = "Optical flow solar nowcasting based on satellite data"
 authors = [
     {name = "Irene Livia Kruse", email = "ikr@dmi.dk"},
     {name = "Kristian Holten Møller", email = "khm@dmi.dk"},
@@ -18,7 +18,7 @@ dependencies = [
     "pvlib>=0.10.0",
     "pysteps>=1.7.0",
     "opencv-python-headless>=4.5.0",
-    "SolarSTEPS @ git+https://github.com/dmidk/SolarSTEPS@18012d7b11c56895e14abc39c3800f68a9a44ecb",
+    "SolarSTEPS @ git+https://github.com/dmidk/SolarSTEPS@3def2b36974bc2fb92f2ff14fc40dc8da2a9c547",
     "loguru>=0.7.3",
     "isodate>=0.7.2",
     "fsspec>=2023.1.0",
@@ -39,7 +39,13 @@ build-backend = "pdm.backend"
 [tool.isort]
 profile = "black"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
 [dependency-groups]
 dev = [
     "pre-commit>=4.3.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
 ]

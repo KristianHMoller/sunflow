@@ -11,17 +11,30 @@ import xarray as xr
 from loguru import logger
 
 from .config import NowcastConfig, S3Config
-from .geospatial import subset_to_bbox
+from .geospatial import subset_to_bbox, validate_dataset_covers_domain
 from .validation import DataNotAvailableError
+
+
+def _build_s3_filesystem(s3_config: S3Config) -> fsspec.AbstractFileSystem:
+    """Build an S3 filesystem using SSL verification setting from config."""
+    client_kwargs: dict[str, Any] = {"endpoint_url": s3_config.endpoint_url}
+
+    if not s3_config.verify_ssl:
+        client_kwargs["verify"] = False
+        logger.warning(
+            "S3 SSL certificate verification disabled via S3Config.verify_ssl=False"
+        )
+
+    return fsspec.filesystem("s3", client_kwargs=client_kwargs)
 
 
 def fetch_current_data_with_retry(
     time_step: datetime,
     run_mode: str,
     config: dict[str, Any],
-    bbox: str,
+    domain_satellite: str,
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     nowcast_config: NowcastConfig,
     s3_config: S3Config,
     custom_time: bool = False,
@@ -32,9 +45,9 @@ def fetch_current_data_with_retry(
         time_step: Datetime object for data to fetch
         run_mode: One of 'download', 'files', or 's3'
         config: Dataset configuration dict
-        bbox: Bounding box string
-        dataset_name: Name of dataset (options: KNMI, DWD)
-        bbox_choice: Bounding box choice string
+        domain_satellite: Domain string for required satellite input coverage
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Domain choice used in input filenames
         nowcast_config: NowcastConfig object
         s3_config: S3Config object
         custom_time: Whether a custom time was specified (no retry if True)
@@ -57,26 +70,29 @@ def fetch_current_data_with_retry(
                     download_current_data(
                         time_step,
                         config,
-                        bbox,
+                        domain_satellite,
                         dataset_name,
-                        bbox_choice,
+                        domain_satellite_name,
                         nowcast_config.satellite_data_directory,
+                        nowcast_config.input_filename_format,
                     )
                 case "files":
                     check_current_data_existence_file(
                         time_step,
                         dataset_name,
-                        bbox_choice,
+                        domain_satellite_name,
                         nowcast_config.satellite_data_directory,
-                        config["filename_format"],
+                        nowcast_config.input_filename_format,
+                        domain_satellite,
                     )
                 case "s3":
                     check_current_data_existence_s3(
                         time_step,
                         dataset_name,
-                        bbox_choice,
+                        domain_satellite_name,
                         s3_config,
-                        config["filename_format"],
+                        nowcast_config.input_filename_format,
+                        domain_satellite,
                     )
 
             logger.info(f"Data successfully retrieved for {time_step_str}")
@@ -105,105 +121,129 @@ def fetch_current_data_with_retry(
             raise
 
 
-def generate_input_filename(
+def generate_filename(
     time_step: datetime,
     dataset_name: str,
-    bbox_choice: str,
     filename_format: str,
+    domain_satellite_name: str | None = None,
 ) -> str:
-    """Generate input filename based on a format template string.
+    """Generate an input or output filename from a format template string.
 
-    Works uniformly across all modes (download, files, s3).
+    Works uniformly across all modes (download, files, s3) and for both input
+    files (NowcastConfig.input_filename_format) and forecast output files
+    (NowcastConfig.output_filename_format).
 
     Args:
-        time_step: Datetime of the data timestep.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
-        filename_format: Template string from config['filename_format'].
+        time_step: Datetime of the data timestep or forecast reference time.
+        dataset_name: Name of the dataset source.
+        filename_format: Template string to substitute variables into.
+        domain_satellite_name: Satellite domain identifier. Only available
+            as a template variable when provided (input filenames).
 
     Returns:
         Filename string with all template variables substituted.
 
+    Raises:
+        KeyError: If the template uses {domain_satellite_name} but no
+            domain_satellite_name was provided.
+
     Template variables supported:
-        {dataset_name}: Name of the dataset
-        {bbox_choice}: Bounding box identifier
+        {dataset_name}: Name of the dataset source
+        {domain_satellite_name}: Satellite domain identifier (input only)
         {timestamp}: Compact format YYYYMMDDHHMM
         {pds_timestamp}: PDS format YYYY-MM-DDTHH_MM_SSZ
+        {iso8601_compact_timestamp}: ISO 8601 compact format timestamp YYYY-MM-DDTHHMMZ
         {year}: Four-digit year (e.g. 2026)
         {month}: Two-digit month (e.g. 03)
         {day}: Two-digit day (e.g. 09)
         {hour}: Two-digit hour (e.g. 12)
+        {minute}: Two-digit minute (e.g. 30)
+        {second}: Two-digit second (e.g. 00)
 
     Path separators in the result are supported, so a format like
     ``{year}/{month}/{day}/{dataset_name}_{timestamp}.nc`` resolves to a
-    file inside a date-structured subdirectory of *satellite_data_directory*.
+    file inside a date-structured subdirectory.
     """
-    format_template = filename_format
+    fields = {"dataset_name": dataset_name}
+    if domain_satellite_name is not None:
+        fields["domain_satellite_name"] = domain_satellite_name
 
-    # Generate both time formats
-    timestamp_compact = time_step.strftime("%Y%m%d%H%M")
-    timestamp_pds = time_step.strftime("%Y-%m-%dT%H_%M_%SZ")
-
-    # Substitute template variables
-    filename = format_template.format(
-        dataset_name=dataset_name,
-        bbox_choice=bbox_choice,
-        timestamp=timestamp_compact,
-        pds_timestamp=timestamp_pds,
+    return filename_format.format(
+        timestamp=time_step.strftime("%Y%m%d%H%M"),
+        pds_timestamp=time_step.strftime("%Y-%m-%dT%H_%M_%SZ"),
+        iso8601_compact_timestamp=time_step.strftime("%Y-%m-%dT%H%MZ"),
         year=time_step.strftime("%Y"),
         month=time_step.strftime("%m"),
         day=time_step.strftime("%d"),
         hour=time_step.strftime("%H"),
+        minute=time_step.strftime("%M"),
+        second=time_step.strftime("%S"),
+        **fields,
     )
-    return filename
 
 
 def check_current_data_existence_file(
     request_time: datetime,
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     satellite_data_directory: str,
-    filename_format: str,
+    input_filename_format: str,
+    required_domain: str | None = None,
 ) -> None:
     """Check for existence of current data file.
 
     Args:
         request_time: Python datetime object.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Satellite domain identifier.
         satellite_data_directory: Directory containing data files.
-        filename_format: Template string from config['filename_format'].
+        input_filename_format: Template string from
+            NowcastConfig.input_filename_format.
+        required_domain: Optional domain string that must be covered by the file.
 
     Raises:
         FileNotFoundError: If the expected file does not exist.
+        RuntimeError: If required_domain is provided and file coverage is insufficient.
     """
-    filename = generate_input_filename(
-        request_time, dataset_name, bbox_choice, filename_format
+    filename = generate_filename(
+        request_time,
+        dataset_name,
+        input_filename_format,
+        domain_satellite_name,
     )
     filepath = os.path.join(satellite_data_directory, filename)
     logger.info(f"Checking existence of data at {filepath}")
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Input file not found: {filepath}")
 
+    if required_domain:
+        with xr.open_dataset(filepath) as ds:
+            validate_dataset_covers_domain(
+                ds,
+                required_domain,
+                f"Input file {filepath}",
+            )
+
 
 def load_data_from_files(
     time_steps: list[datetime],
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     satellite_data_directory: str,
     data_type: str,
-    filename_format: str,
+    input_filename_format: str,
     bbox: str,
 ) -> xr.Dataset:
     """Load time steps from files (operational mode).
 
     Args:
         time_steps: List of timesteps to load.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Satellite domain identifier.
         satellite_data_directory: Directory containing data files.
         data_type: Type of data for logging (options: past data, clearsky data).
-        filename_format: Template string from config['filename_format'].
+        input_filename_format: Template string from
+            NowcastConfig.input_filename_format.
 
     Returns:
         xarray Dataset concatenated along a 'time' dimension.
@@ -214,8 +254,11 @@ def load_data_from_files(
     collected: list[xr.Dataset] = []
 
     for time_step in time_steps:
-        filename = generate_input_filename(
-            time_step, dataset_name, bbox_choice, filename_format
+        filename = generate_filename(
+            time_step,
+            dataset_name,
+            input_filename_format,
+            domain_satellite_name,
         )
         filepath = os.path.join(satellite_data_directory, filename)
 
@@ -226,7 +269,15 @@ def load_data_from_files(
 
         try:
             ds = xr.open_dataset(filepath)
-            collected.append(ds.assign_coords(time=[time_step.replace(tzinfo=None)]))
+            time_step_naive = time_step.replace(tzinfo=None)
+
+            # Ensure time is in both dimension and in coords.
+            if "time" in ds.dims:
+                ds = ds.assign_coords(time=[time_step_naive])
+            else:
+                ds = ds.expand_dims(time=[time_step_naive])
+
+            collected.append(ds)
             logger.info(f"Loaded {data_type} from {filepath}")
         except Exception as e:
             logger.error(f"Failed to load {data_type} {filepath}: {e}")
@@ -241,35 +292,49 @@ def load_data_from_files(
 def check_current_data_existence_s3(
     request_time: datetime,
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     s3_config: S3Config,
-    filename_format: str,
+    input_filename_format: str,
+    required_domain: str | None = None,
 ) -> None:
     """Check for existence of current data file in S3.
 
     Args:
         request_time: Python datetime object.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Satellite domain identifier.
         s3_config: S3 configuration object.
-        filename_format: Template string from config['filename_format'].
+        input_filename_format: Template string from
+            NowcastConfig.input_filename_format.
+        required_domain: Optional domain string that must be covered by the file.
 
     Raises:
         FileNotFoundError: If the expected file does not exist in S3.
+        RuntimeError: If required_domain is provided and file coverage is insufficient.
     """
-    filename = generate_input_filename(
-        request_time, dataset_name, bbox_choice, filename_format
+    filename = generate_filename(
+        request_time,
+        dataset_name,
+        input_filename_format,
+        domain_satellite_name,
     )
     s3_path = f"s3://{s3_config.bucket}/{s3_config.input_prefix}/{filename}"
     logger.info(f"Checking existence of data at {s3_path}")
 
     try:
-        fs = fsspec.filesystem(
-            "s3",
-            client_kwargs={"endpoint_url": s3_config.endpoint_url},
-        )
+        fs = _build_s3_filesystem(s3_config)
         if not fs.exists(s3_path):
             raise FileNotFoundError(f"Input file not yet found in S3: {s3_path}")
+
+        if required_domain:
+            with fs.open(s3_path, "rb") as f:
+                with xr.open_dataset(f, engine="h5netcdf") as ds:
+                    ds_loaded = ds.load()
+            validate_dataset_covers_domain(
+                ds_loaded,
+                required_domain,
+                f"Input file {s3_path}",
+            )
     except FileNotFoundError:
         raise
     except Exception as e:
@@ -280,21 +345,22 @@ def check_current_data_existence_s3(
 def load_data_from_s3(
     time_steps: list[datetime],
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     s3_config: S3Config,
     data_type: str,
-    filename_format: str,
+    input_filename_format: str,
     bbox: str,
 ) -> xr.Dataset:
     """Load time steps from S3.
 
     Args:
         time_steps: List of timesteps to load.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Satellite domain identifier.
         s3_config: S3 configuration object.
         data_type: Type of data for logging (options: past data, clearsky data).
-        filename_format: Template string from config['filename_format'].
+        input_filename_format: Template string from
+            NowcastConfig.input_filename_format.
 
     Returns:
         xarray Dataset concatenated along a 'time' dimension.
@@ -303,14 +369,14 @@ def load_data_from_s3(
         FileNotFoundError: If any expected file does not exist in S3.
     """
     collected: list[xr.Dataset] = []
-    fs = fsspec.filesystem(
-        "s3",
-        client_kwargs={"endpoint_url": s3_config.endpoint_url},
-    )
+    fs = _build_s3_filesystem(s3_config)
 
     for time_step in time_steps:
-        filename = generate_input_filename(
-            time_step, dataset_name, bbox_choice, filename_format
+        filename = generate_filename(
+            time_step,
+            dataset_name,
+            input_filename_format,
+            domain_satellite_name,
         )
         s3_path = f"s3://{s3_config.bucket}/{s3_config.input_prefix}/{filename}"
 
@@ -337,10 +403,11 @@ def fetch_clearsky_with_fallback(
     time_steps: list[datetime],
     run_mode: str,
     max_fallback_days: int,
+    clearsky_filename_format: str,
     config: dict[str, Any],
     bbox: str,
     dataset_name: str,
-    bbox_choice: str,
+    domain_satellite_name: str,
     nowcast_config: NowcastConfig,
     s3_config: S3Config,
 ) -> xr.Dataset:
@@ -355,10 +422,11 @@ def fetch_clearsky_with_fallback(
         time_steps: Requested clearsky times (typically forecast times - 1 day).
         run_mode: One of 'download', 'files', or 's3'.
         max_fallback_days: Maximum number of days back to search per time step.
+        clearsky_filename_format: Template string for clear-sky files.
         config: Dataset configuration dict.
         bbox: Bounding box string.
-        dataset_name: Name of dataset (options: KNMI, DWD).
-        bbox_choice: Bounding box identifier.
+        dataset_name: Name of the dataset source.
+        domain_satellite_name: Satellite domain identifier.
         nowcast_config: NowcastConfig object.
         s3_config: S3Config object.
 
@@ -393,20 +461,20 @@ def fetch_clearsky_with_fallback(
                         fetched = load_data_from_files(
                             [source_time],
                             dataset_name,
-                            bbox_choice,
+                            domain_satellite_name,
                             nowcast_config.satellite_data_directory,
                             "clearsky data",
-                            config["filename_format"],
+                            clearsky_filename_format,
                             bbox=bbox,
                         )
                     case "s3":
                         fetched = load_data_from_s3(
                             [source_time],
                             dataset_name,
-                            bbox_choice,
+                            domain_satellite_name,
                             s3_config,
                             "clearsky data",
-                            config["filename_format"],
+                            clearsky_filename_format,
                             bbox=bbox,
                         )
 
@@ -434,39 +502,52 @@ def fetch_clearsky_with_fallback(
     return xr.concat(collected, dim="time", data_vars=None)
 
 
+_FORECAST_MODEL_LABELS = {
+    "probabilistic_advection": "Probabilistic advection",
+    "solarsteps": "SolarSTEPS",
+}
+
+
 def save_forecast(
-    forecast: np.ndarray,
+    forecast: np.ndarray | dict[str, np.ndarray],
     time_step: datetime,
     n_steps: int,
     latitudes: np.ndarray,
     longitudes: np.ndarray,
     dataset_name: str,
+    satellite: str,
     nowcast_config: NowcastConfig,
     model_version: str,
     output_mode: str,
-    forecast_model: str,
+    forecast_model: str = "probabilistic_advection",
     run_mode: str = "files",
     s3_config: S3Config | None = None,
 ) -> str:
-    """Save forecast array to a CF-compliant NetCDF4 file.
+    """Save forecast data to a CF-compliant NetCDF4 file.
 
-    Writes the probabilistic advection forecast to either a local file or S3,
+    Writes the forecast to either a local file or S3,
     depending on `run_mode`. The time coordinate is stored as CF-convention
     numeric values (float64, minutes since the forecast reference time).
 
     Args:
-        forecast: Forecast array, shape [ensemble, time, lat, lon].
+        forecast: Forecast array with shape [ensemble, time, lat, lon],
+            or mapping of statistic name to arrays with the same shape.
         time_step: Forecast reference time (start of the forecast window).
         n_steps: Number of forecast time steps to write.
         latitudes: 1-D array of latitude values (degrees).
         longitudes: 1-D array of longitude values (degrees).
-        dataset_name: Name of the source dataset (options: KNMI, DWD).
-        nowcast_config: NowcastConfig object supplying output directory
-            and input data frequency.
+        dataset_name: Name of the dataset source, written as the
+            'satellite_data_source' global attribute.
+        satellite: Satellite platform name written as a global attribute.
+        nowcast_config: NowcastConfig object supplying output directory,
+            output filename format (see `generate_filename`), input data
+            frequency and noise parameters.
         model_version: Model version string written as a global attribute.
         output_mode: Output aggregation mode label written to global
-            NetCDF attrs (expected: 'deterministic', 'median',
+            NetCDF attrs (expected: 'deterministic', 'ensemble_statistics',
             or 'full_ensemble').
+        forecast_model: Forecast model used ('probabilistic_advection' or
+            'solarsteps'); determines the GHI variable name.
         run_mode: One of 'files' (local) or 's3'. Defaults to 'files'.
         s3_config: S3Config object; required when run_mode is 's3'.
 
@@ -474,12 +555,10 @@ def save_forecast(
         Filename (basename only) of the written NetCDF file.
     """
     input_data_frequency_minutes = nowcast_config.input_data_frequency_minutes
-    filename = f"SolarNowcast_{time_step.strftime('%Y%m%d%H%M')}.nc"
+    filename = generate_filename(
+        time_step, dataset_name, nowcast_config.output_filename_format
+    )
 
-    if forecast.ndim != 4:
-        raise ValueError("forecast must have shape (ensemble, time, lat, lon).")
-
-    ens_members = forecast.shape[0]
     if forecast_model == "probabilistic_advection":
         noise_values = f"alpha: {nowcast_config.alpha}, beta: {nowcast_config.beta}"
     elif forecast_model == "solarsteps":
@@ -488,6 +567,64 @@ def save_forecast(
             f"noise_win_size: {nowcast_config.noise_win_size}, "
             f"noise_std_win_size: {nowcast_config.noise_std_win_size}"
         )
+    else:
+        raise ValueError(f"Invalid forecast_model '{forecast_model}'.")
+    ghi_variable_name = f"GHI_{forecast_model}"
+    model_label = _FORECAST_MODEL_LABELS[forecast_model]
+
+    data_vars: dict[str, tuple[list[str], np.ndarray, dict[str, str]]]
+    statistics_attr = ""
+
+    if isinstance(forecast, dict):
+        if not forecast:
+            raise ValueError("forecast statistics mapping cannot be empty")
+
+        data_vars = {}
+        first_shape: tuple[int, ...] | None = None
+        for statistic, values in forecast.items():
+            if values.ndim != 4:
+                raise ValueError(
+                    "Each statistic array must have shape " "(ensemble, time, lat, lon)."
+                )
+            if first_shape is None:
+                first_shape = values.shape
+            elif values.shape != first_shape:
+                raise ValueError("All statistic arrays must share the same shape")
+
+            variable_name = f"{statistic}_{ghi_variable_name}"
+            data_vars[variable_name] = (
+                ["ensemble", "time", "lat", "lon"],
+                values,
+                {
+                    "description": f"{model_label} solar forecast ({statistic})",
+                    "long_name": "Surface downwelling solar radiation",
+                    "units": "W m-2",
+                },
+            )
+
+        ens_members = first_shape[0] if first_shape is not None else 0
+        statistics_attr = ",".join(forecast.keys())
+    else:
+        if forecast.ndim != 4:
+            raise ValueError("forecast must have shape (ensemble, time, lat, lon).")
+
+        if forecast.shape[0] != nowcast_config.ens_members:
+            raise ValueError(
+                f"Forecast ensemble size {forecast.shape[0]} does not match "
+                f"expected {nowcast_config.ens_members} from config."
+            )
+        ens_members = forecast.shape[0]
+        data_vars = {
+            ghi_variable_name: (
+                ["ensemble", "time", "lat", "lon"],
+                forecast,
+                {
+                    "description": f"{model_label} solar forecast",
+                    "long_name": "Surface downwelling solar radiation",
+                    "units": "W m-2",
+                },
+            ),
+        }
 
     # Build time coordinate (CF-convention: minutes since forecast reference time)
 
@@ -498,25 +635,8 @@ def save_forecast(
         for i in range(0, n_steps)
     ]
 
-    if forecast_model == "probabilistic_advection":
-        ghi_variable_name = "GHI_probabilistic_advection"
-    elif forecast_model == "solarsteps":
-        ghi_variable_name = "GHI_solarsteps"
-    else:
-        raise ValueError(f"Invalid forecast_model '{forecast_model}'. ")
-
     ds = xr.Dataset(
-        {
-            ghi_variable_name: (
-                ["ensemble", "time", "lat", "lon"],
-                forecast,
-                {
-                    "description": f"{forecast_model} solar forecast",
-                    "long_name": "Surface downwelling solar radiation",
-                    "units": "W m-2",
-                },
-            ),
-        },
+        data_vars,
         coords={
             "time": (
                 ["time"],
@@ -540,18 +660,18 @@ def save_forecast(
             ),
         },
         attrs={
-            "description": (
-                f"{forecast_model} solar forecast " f"using {dataset_name} data"
-            ),
+            "description": (f"{model_label} solar forecast using {dataset_name} data"),
             "output_mode": output_mode,
+            "satellite": satellite,
+            "satellite_data_source": dataset_name,
             "history": (
                 f"Created "
                 f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC"
             ),
             "model_version": model_version,
             "forecast_model": forecast_model,
-            "input_data_source": dataset_name,
             "noise_values": noise_values,
+            **({"statistics": statistics_attr} if statistics_attr else {}),
         },
     )
 
@@ -566,6 +686,7 @@ def save_forecast(
         save_forecast_to_s3(ds, filename, s3_config, time_encoding)
     else:
         output_path = os.path.join(nowcast_config.nowcast_directory, filename)
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
         ds.to_netcdf(output_path, encoding={"time": time_encoding})
 
     return filename
@@ -586,7 +707,7 @@ def save_forecast_to_s3(
     Args:
         dataset: xarray Dataset to write, as produced by `save_forecast`.
         filename: Basename of the destination file (e.g.
-            'SolarNowcast_202603091200.nc').
+            'SolarNowcast_DWD_2026-03-09T1200Z.nc').
         s3_config: S3Config object supplying bucket, output prefix, and
             endpoint URL.
         time_encoding: Encoding dict for the 'time' variable (must include at
@@ -601,10 +722,7 @@ def save_forecast_to_s3(
     logger.info(f"Saving forecast to {s3_path}")
 
     try:
-        fs = fsspec.filesystem(
-            "s3",
-            client_kwargs={"endpoint_url": s3_config.endpoint_url},
-        )
+        fs = _build_s3_filesystem(s3_config)
         # Write to BytesIO buffer first
         buffer = BytesIO()
         dataset.to_netcdf(buffer, encoding={"time": time_encoding})
