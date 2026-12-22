@@ -5,7 +5,9 @@ Everything here is offline: datasets are synthesised in memory or written to
 pytest's temporary directories, and the S3 double replaces fsspec entirely.
 """
 from io import BytesIO
+from unittest import mock
 
+import Models.SolarSTEPS
 import numpy as np
 import pytest
 import xarray as xr
@@ -35,6 +37,32 @@ _NOWCAST_CONFIG_DEFAULTS = {
     "input_filename_format": "{dataset_name}_{timestamp}.nc",
     "output_filename_format": "SolarNowcast_{dataset_name}_{timestamp}.nc",
 }
+
+
+class _ZeroedEmptyNumpy:
+    """Proxy for numpy whose empty() returns zeros instead of stray memory."""
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    def empty(self, *args, **kwargs):
+        return np.zeros(*args, **kwargs)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def deterministic_solarsteps_buffers():
+    """Work around an uninitialised-memory bug in SolarSTEPS.
+
+    SolarSTEPS.initiate_forecast builds its window sizes as
+    `np.empty(n_cascade_levels) + np.inf`. When the freed memory behind
+    np.empty happens to hold NaN, the result is NaN instead of inf, pysteps
+    takes its moving-window branch and the forecast fails with a ValueError,
+    depending on what ran earlier in the process. The proper fix is
+    `np.full(n_cascade_levels, np.inf)` in SolarSTEPS; remove this fixture
+    once the pinned SolarSTEPS commit contains it.
+    """
+    with mock.patch.object(Models.SolarSTEPS, "np", _ZeroedEmptyNumpy()):
+        yield
 
 
 @pytest.fixture

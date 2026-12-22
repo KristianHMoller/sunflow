@@ -6,13 +6,16 @@ import pytest
 import xarray as xr
 
 from sunflow.forecast import (
+    MIN_CASCADE_LEVELS,
     compute_ensemble_statistics,
     determine_cascade_levels,
+    fill_missing_nearest,
     make_pvlib_clearsky_dataset,
     multiply_clearsky,
     prepend_t0,
     preprocess_data,
     probabilistic_advection_forecast,
+    scale_ratio_between_levels,
     solarsteps_forecast,
 )
 
@@ -704,10 +707,201 @@ class TestSolarStepsForecast:
             noise_method="local-SSFT",
             noise_win_size=16,
             noise_std_win_size=4,
+            cascade_scale_ratio=2.0,
         )
 
         assert forecast.shape == (2, 3, 32, 32)
         assert np.isfinite(forecast).all()
 
-    def test_cascade_levels_are_a_positive_integer(self, ratio_data):
-        assert determine_cascade_levels(ratio_data) >= 1
+    def test_maps_with_missing_pixels_are_forecast_and_the_gaps_stay_missing(
+        self, ratio_data
+    ):
+        # No data where the sun is too low, as in the northern part of the domain
+        # in winter.
+        ratio_data[:, :8, :] = np.nan
+
+        forecast = solarsteps_forecast(
+            ratio_data,
+            np.zeros((2, 32, 32)),
+            n_steps=3,
+            ens_members=2,
+            noise_method="local-SSFT",
+            noise_win_size=16,
+            noise_std_win_size=4,
+            cascade_scale_ratio=2.0,
+        )
+
+        assert forecast.shape == (2, 3, 32, 32)
+        assert np.isnan(forecast[..., :8, :]).all()
+        assert np.isfinite(forecast[..., 8:, :]).all()
+
+    def test_an_input_map_without_any_data_is_rejected(self, ratio_data):
+        ratio_data[-1] = np.nan
+
+        with pytest.raises(ValueError, match="without any valid pixels"):
+            solarsteps_forecast(
+                ratio_data,
+                np.zeros((2, 32, 32)),
+                n_steps=2,
+                ens_members=1,
+                noise_method="local-SSFT",
+                noise_win_size=16,
+                noise_std_win_size=4,
+                cascade_scale_ratio=2.0,
+            )
+
+    @pytest.mark.parametrize("n_cascade_levels", [1, 3, 4])
+    def test_an_explicit_number_of_cascade_levels_is_accepted(
+        self, ratio_data, n_cascade_levels
+    ):
+        forecast = solarsteps_forecast(
+            ratio_data,
+            np.zeros((2, 32, 32)),
+            n_steps=2,
+            ens_members=1,
+            noise_method="local-SSFT",
+            noise_win_size=16,
+            noise_std_win_size=4,
+            n_cascade_levels=n_cascade_levels,
+        )
+
+        assert forecast.shape == (1, 2, 32, 32)
+
+    @pytest.mark.parametrize("n_cascade_levels", [0, 2, -1])
+    def test_an_unsupported_number_of_cascade_levels_is_rejected(
+        self, ratio_data, n_cascade_levels
+    ):
+        with pytest.raises(ValueError, match="n_cascade_levels"):
+            solarsteps_forecast(
+                ratio_data,
+                np.zeros((2, 32, 32)),
+                n_steps=2,
+                ens_members=1,
+                noise_method="local-SSFT",
+                noise_win_size=16,
+                noise_std_win_size=4,
+                n_cascade_levels=n_cascade_levels,
+            )
+
+
+def grid(points, rows=None):
+    return np.zeros((4, rows or points, points))
+
+
+class TestDetermineCascadeLevels:
+    @pytest.mark.parametrize("scale_ratio", [1.5, 2.0, 3.0])
+    def test_the_levels_realise_the_requested_scale_ratio(self, scale_ratio):
+        for size in (60, 100, 241, 500, 1000):
+            n_levels = determine_cascade_levels(grid(size), scale_ratio)
+            realised = scale_ratio_between_levels(n_levels, size)
+
+            # Whole levels move the log of the factor by at most half a level.
+            half_level = 0.5 * np.log(size / 2) / n_levels
+            assert abs(np.log(realised) - np.log(scale_ratio)) <= half_level
+
+    def test_one_level_per_octave_on_a_power_of_two_grid(self):
+        # L / 2 = 2**7, so a factor of 2 between levels takes exactly 7 levels.
+        assert determine_cascade_levels(grid(256), 2.0) == 7
+
+    def test_the_number_of_levels_never_decreases_with_grid_size(self):
+        levels = [determine_cascade_levels(grid(size), 2.0) for size in range(8, 1500, 7)]
+
+        assert levels == sorted(levels)
+
+    def test_a_larger_ratio_needs_fewer_levels(self):
+        assert determine_cascade_levels(grid(300), 3.0) < determine_cascade_levels(
+            grid(300), 1.5
+        )
+
+    @pytest.mark.parametrize("scale_ratio", [1.5, 2.0, 3.0])
+    def test_a_finer_resolution_adds_levels_at_the_same_domain(self, scale_ratio):
+        # Halving the pixel size doubles the pixel count over the same domain,
+        # which at a fixed factor between levels adds ln(2) / ln(ratio) levels.
+        added = determine_cascade_levels(grid(512), scale_ratio) - (
+            determine_cascade_levels(grid(256), scale_ratio)
+        )
+
+        assert abs(added - np.log(2) / np.log(scale_ratio)) < 1
+
+    def test_only_the_largest_dimension_matters(self):
+        assert determine_cascade_levels(
+            grid(241, rows=103), 2.0
+        ) == determine_cascade_levels(grid(103, rows=241), 2.0)
+
+    def test_a_tiny_grid_is_clamped_to_the_minimum(self):
+        assert determine_cascade_levels(grid(6), 2.0) == MIN_CASCADE_LEVELS
+
+    @pytest.mark.parametrize("scale_ratio", [1.0, 0.5, 0.0, -2.0, float("nan")])
+    def test_a_scale_ratio_that_is_not_above_one_is_rejected(self, scale_ratio):
+        with pytest.raises(ValueError, match="greater than 1"):
+            determine_cascade_levels(grid(100), scale_ratio)
+
+    @pytest.mark.parametrize("size", [1, 2])
+    def test_a_grid_that_cannot_be_decomposed_is_rejected(self, size):
+        with pytest.raises(ValueError, match="too small"):
+            determine_cascade_levels(grid(size), 2.0)
+
+
+class TestFillMissingNearest:
+    def test_gaps_take_the_value_of_the_nearest_valid_pixel(self):
+        field = np.array([[1.0, np.nan, np.nan, 4.0], [np.nan, np.nan, np.nan, np.nan]])
+
+        filled = fill_missing_nearest(field)
+
+        assert not np.isnan(filled).any()
+        assert filled[0, 0] == 1.0 and filled[0, 3] == 4.0
+        assert filled[1, 0] == 1.0 and filled[1, 3] == 4.0
+
+    def test_a_complete_map_is_returned_unchanged(self):
+        field = np.arange(6.0).reshape(2, 3)
+
+        assert fill_missing_nearest(field) is field
+
+    def test_the_input_is_not_modified(self):
+        field = np.array([[1.0, np.nan]])
+
+        fill_missing_nearest(field)
+
+        assert np.isnan(field[0, 1])
+
+
+class TestSolarStepsCascadeSelection:
+    @pytest.fixture
+    def ratio_data(self):
+        rows, cols = np.meshgrid(np.arange(32), np.arange(32), indexing="ij")
+        return np.stack(
+            [0.5 + 0.4 * np.sin((rows + cols - 3.0 * step) / 6.0) for step in range(4)]
+        ).astype(np.float64)
+
+    def run(self, ratio_data, **kwargs):
+        return solarsteps_forecast(
+            ratio_data,
+            np.zeros((2, 32, 32)),
+            n_steps=2,
+            ens_members=1,
+            noise_method="local-SSFT",
+            noise_win_size=16,
+            noise_std_win_size=4,
+            **kwargs,
+        )
+
+    def test_the_scale_ratio_is_enough_to_run(self, ratio_data):
+        assert self.run(ratio_data, cascade_scale_ratio=2.0).shape == (1, 2, 32, 32)
+
+    def test_without_either_setting_the_run_is_refused(self, ratio_data):
+        with pytest.raises(ValueError, match="n_cascade_levels or cascade_scale_ratio"):
+            self.run(ratio_data)
+
+    def test_an_explicit_number_of_levels_wins_over_the_ratio(
+        self, ratio_data, monkeypatch
+    ):
+        used = []
+        real = determine_cascade_levels
+        monkeypatch.setattr(
+            "sunflow.forecast.determine_cascade_levels",
+            lambda *a, **k: used.append(a) or real(*a, **k),
+        )
+
+        self.run(ratio_data, n_cascade_levels=3, cascade_scale_ratio=2.0)
+
+        assert used == []

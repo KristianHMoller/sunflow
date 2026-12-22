@@ -7,9 +7,8 @@ import xarray as xr
 from loguru import logger
 from Models.ProbabilisticAdvection import ProbabilisticAdvection
 from Models.SolarSTEPS import SolarSTEPS
-from pysteps.cascade.bandpass_filters import _gaussweights_1d
+from scipy import ndimage
 
-from .config import TARGET_SMALLEST_RESOLUTION
 from .geospatial import get_coordinates
 
 
@@ -176,12 +175,15 @@ def solarsteps_forecast(
     noise_method: str | None,
     noise_win_size: float,
     noise_std_win_size: float,
+    n_cascade_levels: int | None = None,
+    cascade_scale_ratio: float | None = None,
 ) -> np.ndarray:
     """Run a SolarSTEPS ensemble forecast on solar irradiance ratios.
 
     Configures SolarSTEPS with fixed stochastic-noise and normalization
-    options, determines the number of cascade levels from the input grid
-    size, and generates an ensemble forecast for the requested lead times.
+    options, determines the number of cascade levels (see
+    determine_cascade_levels) unless given explicitly, and generates an
+    ensemble forecast for the requested lead times.
 
     Args:
         ratio_data: Input array of shape (time, lat, lon) containing
@@ -193,13 +195,34 @@ def solarsteps_forecast(
         noise_method: Noise method to use (e.g., "local-SSFT").
         noise_win_size: Window size for noise calculation.
         noise_std_win_size: Standard deviation window size for noise calculation.
-
+        n_cascade_levels: Number of cascade levels: 1 (no decomposition) or at
+            least MIN_CASCADE_LEVELS. Takes precedence over cascade_scale_ratio.
+        cascade_scale_ratio: Factor between the spatial scales of adjacent
+            cascade levels (see determine_cascade_levels). Used to derive the
+            number of levels from the grid when n_cascade_levels is not given.
 
     Returns:
         Forecast array of shape (ensemble, n_steps, lat, lon).
+
+    Raises:
+        ValueError: If neither n_cascade_levels nor cascade_scale_ratio is
+            given, or if the given value is unusable.
     """
 
-    n_cascade_levels = determine_cascade_levels(ratio_data)
+    if n_cascade_levels is None:
+        if cascade_scale_ratio is None:
+            raise ValueError(
+                "SolarSTEPS needs n_cascade_levels or cascade_scale_ratio; "
+                "neither was given."
+            )
+        n_cascade_levels = determine_cascade_levels(ratio_data, cascade_scale_ratio)
+    elif n_cascade_levels != 1 and n_cascade_levels < MIN_CASCADE_LEVELS:
+        raise ValueError(
+            "n_cascade_levels must be 1 (no decomposition) or at least "
+            f"{MIN_CASCADE_LEVELS}, got {n_cascade_levels}."
+        )
+    else:
+        logger.info(f"Using the configured number of cascade levels: {n_cascade_levels}")
     solarsteps = SolarSTEPS(
         ar_order=1,
         n_cascade_levels=n_cascade_levels,
@@ -214,46 +237,112 @@ def solarsteps_forecast(
         norm_kwargs={"extra_normalization": True},
         verbose=False,
     )
+    # SolarSTEPS rejects missing values, but the ratio is undefined wherever the
+    # satellite product has no data (typically where the sun is too low).
+    missing = np.isnan(ratio_data[-1])
+    if missing.any():
+        logger.info(
+            f"Filling {missing.mean():.1%} missing pixels of the input maps for "
+            "SolarSTEPS; they are set to NaN again in the forecast."
+        )
+    model_input = np.stack([fill_missing_nearest(field) for field in ratio_data])
     forecast = solarsteps.ensemble_forecast(
-        ratio_data, motion_field, n_steps, seeds=np.arange(ens_members)
+        model_input, motion_field, n_steps, seeds=np.arange(ens_members)
     )
+    forecast[..., missing] = np.nan
 
     return forecast
 
 
-def determine_cascade_levels(ratio_data: np.ndarray) -> int:
-    """Determine the number of cascade levels for SolarSTEPS based on grid size.
+def fill_missing_nearest(field: np.ndarray) -> np.ndarray:
+    """Replace NaN pixels of a 2-D map by the value of the nearest valid pixel.
 
-    Increases the number of cascade levels until the coarsest Gaussian
-    cascade resolution reaches or undershoots TARGET_SMALLEST_RESOLUTION
-    for the largest horizontal grid dimension.
+    Raises:
+        ValueError: If the map has no valid pixel to copy from.
+    """
+    missing = np.isnan(field)
+    if not missing.any():
+        return field
+    if missing.all():
+        raise ValueError("Cannot fill a map without any valid pixels.")
+    nearest = ndimage.distance_transform_edt(
+        missing, return_distances=False, return_indices=True
+    )
+    return field[tuple(nearest)]
+
+
+# SolarSTEPS (pysteps filter_gaussian) needs at least three levels to decompose.
+MIN_CASCADE_LEVELS = 3
+
+
+def scale_ratio_between_levels(n_levels: int, grid_points: int) -> float:
+    """Return the factor between the scales of adjacent cascade levels.
+
+    Pysteps places the central wavenumbers of n Gaussian bandpass filters
+    geometrically between 1 (the whole domain) and grid_points / 2 (the
+    Nyquist wavenumber), so adjacent levels differ by
+    (grid_points / 2) ** (1 / n_levels). Neither the pixel size nor the domain
+    size in physical units enters: only their ratio, grid_points.
+    """
+    return (grid_points / 2) ** (1 / n_levels)
+
+
+def determine_cascade_levels(ratio_data: np.ndarray, scale_ratio: float) -> int:
+    """Determine the number of SolarSTEPS cascade levels for the input grid.
+
+    The coarsest level always covers the domain size and the finest the
+    Nyquist wavelength (about two pixels), so these cannot be chosen. What the
+    number of levels sets is the factor between the scales of adjacent levels,
+    i.e. how finely the sizes of cloud structures are told apart; the cloud
+    lifetime depends on scale, and each level gets its own autoregressive
+    model. That factor is independent of the pixel size and the domain size,
+    so it can be tuned once and carried over to another resolution or domain,
+    where the number of levels then follows from the grid:
+
+        n = round(ln(L / 2) / ln(scale_ratio)),
+
+    with L the largest grid dimension in pixels. A finer resolution or a
+    larger domain adds levels; a coarser one removes them. Rounding to whole
+    levels means the factor actually used differs slightly from scale_ratio.
 
     Args:
         ratio_data: Input array of shape (time, lat, lon) containing
             SDS/SDS_CS ratios for the past timesteps.
+        scale_ratio: Wanted factor between the scales of adjacent levels
+            (greater than 1; 2 means one level per octave).
 
     Returns:
-        Number of cascade levels.
+        Number of cascade levels, at least MIN_CASCADE_LEVELS.
 
     Raises:
-        ValueError: If TARGET_SMALLEST_RESOLUTION is less than or equal to 1.
+        ValueError: If scale_ratio is not greater than 1 or the grid is too
+            small to decompose.
     """
 
-    if TARGET_SMALLEST_RESOLUTION <= 1:
-        raise ValueError("TARGET_SMALLEST_RESOLUTION must be greater than 1.")
-
-    largest_dimension = max(ratio_data.shape[1], ratio_data.shape[2])
-    n_cascade_levels = 1
-    while True:
-        _, resolution_centers = _gaussweights_1d(
-            largest_dimension, n_cascade_levels, gauss_scale=0.5
+    if not scale_ratio > 1:
+        raise ValueError(
+            f"cascade scale ratio must be greater than 1, got {scale_ratio}."
         )
-        if resolution_centers[0] <= TARGET_SMALLEST_RESOLUTION:
-            logger.info(
-                f"Optimal number of cascades identified to be: {n_cascade_levels}"
-            )
-            return n_cascade_levels
-        n_cascade_levels += 1
+
+    grid_points = max(ratio_data.shape[1], ratio_data.shape[2])
+    if grid_points <= 2:
+        raise ValueError(f"Grid is too small to decompose: {grid_points} points.")
+
+    n_cascade_levels = round(np.log(grid_points / 2) / np.log(scale_ratio))
+    if n_cascade_levels < MIN_CASCADE_LEVELS:
+        logger.warning(
+            f"Grid of {grid_points} points and a scale ratio of {scale_ratio} give "
+            f"{n_cascade_levels} cascade levels; using the minimum of "
+            f"{MIN_CASCADE_LEVELS}."
+        )
+        n_cascade_levels = MIN_CASCADE_LEVELS
+
+    logger.info(
+        f"Using {n_cascade_levels} cascade levels for a grid of {grid_points} points "
+        f"(factor {scale_ratio_between_levels(n_cascade_levels, grid_points):.3f} "
+        f"between levels, wanted {scale_ratio})"
+    )
+    return int(n_cascade_levels)
 
 
 def multiply_clearsky(

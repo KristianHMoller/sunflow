@@ -143,6 +143,8 @@ podman run -it --rm --entrypoint="" sunflow bash
 | `NOISE_METHOD` | `local-SSFT` | Noise method (`solarsteps` only) |
 | `NOISE_WIN_SIZE` | `90` | Window size for the noise calculation (`solarsteps` only) |
 | `NOISE_STD_WIN_SIZE` | `15` | Standard deviation window size for the noise calculation (`solarsteps` only) |
+| `CASCADE_SCALE_RATIO` | None (required for `solarsteps` unless `N_CASCADE_LEVELS` is set) | Factor between the spatial scales of adjacent SolarSTEPS cascade levels, greater than 1 (`2` = one level per octave). The number of levels is derived from the grid, see below (`solarsteps` only) |
+| `N_CASCADE_LEVELS` | None | Fixed number of SolarSTEPS cascade levels (`1` = no decomposition, otherwise at least `3`). Takes precedence over `CASCADE_SCALE_RATIO` (`solarsteps` only) |
 | `PAST_STEPS` | `4` | Number of past time steps for motion field |
 | `FUTURE_STEPS` | `24` | Number of forecast time steps |
 | `INPUT_DATA_AVAILABILITY_DELAY_MINUTES` | `24` | Data availability delay (minutes) |
@@ -153,6 +155,24 @@ podman run -it --rm --entrypoint="" sunflow bash
 | `ENSEMBLE_STATISTICS` | `median,mean,p10,p25,p75,p90` | Comma-separated list of statistics for ensemble output. Allowed: `median`, `mean`, `p10`, `p25`, `p75`, `p90` (aliases `10th_percentile`, `25th_percentile`, `75th_percentile`, `90th_percentile` are accepted). |
 | `INPUT_FILENAME_FORMAT` | None (required) | Template for input data filenames, e.g. `NetCDF4_sds_{pds_timestamp}.nc`. Must be set here or as `input_filename_format` in `config.yaml`; the environment variable takes priority. See `config.yaml` for the available template variables. |
 | `OUTPUT_FILENAME_FORMAT` | `SolarNowcast_{dataset_name}_{iso8601_compact_timestamp}.nc` | Template for forecast output filenames. Can also be set as `output_filename_format` in `config.yaml`; the environment variable takes priority. |
+
+#### SolarSTEPS cascade levels
+
+SolarSTEPS splits the cloud-index maps into `n` bandpass levels. The coarsest
+level always covers the domain size and the finest the Nyquist wavelength
+(about two pixels), so `n` does not set the smallest resolved scale. It sets the
+factor between the scales of adjacent levels, `q = (L / 2) ** (1 / n)` with `L`
+the largest grid dimension in pixels: how finely the sizes of cloud structures
+are told apart, and so how finely the scale-dependent cloud lifetime is
+resolved.
+
+`q` does not depend on the pixel size or the domain size, so it is what
+`CASCADE_SCALE_RATIO` takes. Sunflow derives `n = round(ln(L / 2) / ln(q))`: a
+finer resolution or a larger domain adds levels, a coarser one removes them.
+There is no default, because the best value depends on the region and must be
+optimised for it. To do so, run a set of candidate `CASCADE_SCALE_RATIO` values
+(or fixed `N_CASCADE_LEVELS`) and verify the forecasts; the chosen `n` is logged
+for each run. The grid is treated as isotropic.
 
 #### Data Source Configuration
 

@@ -9,10 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added `--forecast_model` CLI argument to choose between `probabilistic_advection` (default) and the full `solarsteps` model. The output variable is named `GHI_<forecast_model>` and the `forecast_model` and `noise_values` global attributes are written to the output file [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
+- Added `CASCADE_SCALE_RATIO` (factor between the scales of adjacent SolarSTEPS cascade levels) and `N_CASCADE_LEVELS` to configure the cascade decomposition. They have no default and one of them is required for `--forecast_model solarsteps` [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
 - Added `NOISE_METHOD`, `NOISE_WIN_SIZE` and `NOISE_STD_WIN_SIZE` environment variables to configure SolarSTEPS noise [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
 - Added a pytest test suite in `tests/` covering configuration, time handling, geospatial helpers, filename generation, file I/O, validation, the forecast pipeline, the CLI, and end-to-end nowcast runs in `files` mode [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
 - Added a `Tests` GitHub Actions workflow running the suite with coverage on every push and pull request [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
 - Added `pytest` and `pytest-cov` as development dependencies [!34](https://github.com/dmidk/sunflow/pull/34), @elenibriola
+
+### Changed
+- The number of SolarSTEPS cascade levels is now derived from the grid so that the factor between the scales of adjacent levels stays fixed when the resolution or domain changes [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
+
+### Fixed
+- `--forecast_model solarsteps` no longer fails with "field must not contain NaNs" when the input maps have no data in part of the domain (e.g. where the sun is too low). The gaps are filled with the nearest valid value for the SolarSTEPS call and set to NaN again in the forecast [!18](https://github.com/dmidk/sunflow/pull/18), @KristianHMoller
 
 ## [v1.4.0]
 

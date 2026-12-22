@@ -1748,7 +1748,7 @@ wheels = [
 [[package]]
 name = "solarsteps"
 version = "0.1.0"
-source = { git = "https://github.com/dmidk/SolarSTEPS?rev=3def2b36974bc2fb92f2ff14fc40dc8da2a9c547#3def2b36974bc2fb92f2ff14fc40dc8da2a9c547" }
+source = { git = "https://github.com/dmidk/SolarSTEPS?rev=200887701b70d42d37625e1587590d108b3c5ed0#200887701b70d42d37625e1587590d108b3c5ed0" }
 dependencies = [
     { name = "numpy" },
     { name = "properscoring" },
@@ -1800,7 +1800,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "s3fs", specifier = ">=2023.1.0" },
-    { name = "solarsteps", git = "https://github.com/dmidk/SolarSTEPS?rev=3def2b36974bc2fb92f2ff14fc40dc8da2a9c547" },
+    { name = "solarsteps", git = "https://github.com/dmidk/SolarSTEPS?rev=200887701b70d42d37625e1587590d108b3c5ed0" },
     { name = "xarray", specifier = ">=2023.5.0" },
 ]
 

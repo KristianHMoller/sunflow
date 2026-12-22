@@ -48,6 +48,7 @@ from .validation import (
     validate_custom_domain,
     validate_data_shape,
     validate_run_mode,
+    validate_solarsteps_config,
     verify_environment_variables,
 )
 
@@ -402,6 +403,8 @@ def run_nowcast(
             noise_method=nowcast_config.noise_method,
             noise_win_size=nowcast_config.noise_win_size,
             noise_std_win_size=nowcast_config.noise_std_win_size,
+            n_cascade_levels=nowcast_config.n_cascade_levels,
+            cascade_scale_ratio=nowcast_config.cascade_scale_ratio,
         )
     else:
         raise ValueError(f"Unknown forecast model: {forecast_model}")
@@ -677,6 +680,8 @@ def cli() -> None:
 
     validate_run_mode(run_mode, dataset_name)
     validate_config(config, dataset_name)
+    if forecast_model == "solarsteps":
+        validate_solarsteps_config(nowcast_config)
     verify_environment_variables(run_mode, dataset_name)
 
     # Determine the time steps to run

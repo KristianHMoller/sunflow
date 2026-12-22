@@ -15,6 +15,7 @@ from sunflow.validation import (
     validate_data_shape,
     validate_nowcast_config,
     validate_run_mode,
+    validate_solarsteps_config,
     verify_environment_variables,
 )
 
@@ -121,6 +122,39 @@ class TestValidateNowcastConfig:
             validate_nowcast_config(
                 make_nowcast_config(input_filename_format=filename_format)
             )
+
+        assert excinfo.value.code == 1
+
+
+class TestValidateSolarstepsConfig:
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {"cascade_scale_ratio": 2.0},
+            {"n_cascade_levels": 7},
+            {"n_cascade_levels": 1},
+            {"n_cascade_levels": 5, "cascade_scale_ratio": 0.5},
+        ],
+    )
+    def test_a_usable_configuration_passes(self, settings, make_nowcast_config):
+        validate_solarsteps_config(make_nowcast_config(**settings))
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            {},
+            {"cascade_scale_ratio": 1.0},
+            {"cascade_scale_ratio": 0.5},
+            {"cascade_scale_ratio": float("nan")},
+            {"n_cascade_levels": 2},
+            {"n_cascade_levels": 0},
+        ],
+    )
+    def test_a_missing_or_unusable_configuration_exits(
+        self, settings, make_nowcast_config
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            validate_solarsteps_config(make_nowcast_config(**settings))
 
         assert excinfo.value.code == 1
 

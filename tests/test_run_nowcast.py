@@ -463,6 +463,7 @@ def solarsteps_run(tmp_path_factory):
         "solarsteps",
         forecast_model="solarsteps",
         ens_members=2,
+        cascade_scale_ratio=2.0,
         noise_win_size=16,
         noise_std_win_size=4,
         ensemble_statistics=["median"],

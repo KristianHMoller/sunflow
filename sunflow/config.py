@@ -37,13 +37,6 @@ DOMAIN_OPTIONS: dict[str, str | None] = {
     "CUSTOM": None,
 }
 
-# Centerpoint of lowest object resolved in number of grid points.
-# Used for determining the optimal number of cascades for SolarSTEPS.
-# Reverse engineered from the optimal values identified by Carpentieri et al.
-# "Intraday probabilistic forecasts of surface solar radiation with
-# cloud scale-dependent autoregressive advection"
-TARGET_SMALLEST_RESOLUTION = 1.3515
-
 # Tiny absolute tolerance for floating-point boundary comparisons in degrees.
 COVERAGE_ABS_TOL_DEGREES = 1e-9
 
@@ -102,6 +95,8 @@ class NowcastConfig:
     ensemble_statistics: list[str]
     input_filename_format: str | None
     output_filename_format: str
+    n_cascade_levels: int | None = None
+    cascade_scale_ratio: float | None = None
 
     @classmethod
     def from_env(
@@ -122,6 +117,9 @@ class NowcastConfig:
         - NOISE_METHOD (default: local-SSFT; SolarSTEPS only)
         - NOISE_WIN_SIZE (default: 90; SolarSTEPS only)
         - NOISE_STD_WIN_SIZE (default: 15; SolarSTEPS only)
+        - CASCADE_SCALE_RATIO (no default; SolarSTEPS only)
+        - N_CASCADE_LEVELS (no default; SolarSTEPS only; overrides
+          CASCADE_SCALE_RATIO)
         - PAST_STEPS (default: 4)
         - FUTURE_STEPS (default: 24)
         - INPUT_DATA_AVAILABILITY_DELAY_MINUTES (default: 24)
@@ -198,6 +196,16 @@ class NowcastConfig:
             input_filename_format=_get_optional_value("INPUT_FILENAME_FORMAT"),
             output_filename_format=_get_value(
                 "OUTPUT_FILENAME_FORMAT", DEFAULT_OUTPUT_FILENAME_FORMAT
+            ),
+            n_cascade_levels=(
+                int(n_levels)
+                if (n_levels := _get_optional_value("N_CASCADE_LEVELS")) is not None
+                else None
+            ),
+            cascade_scale_ratio=(
+                float(ratio)
+                if (ratio := _get_optional_value("CASCADE_SCALE_RATIO")) is not None
+                else None
             ),
         )
 

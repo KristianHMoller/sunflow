@@ -99,6 +99,46 @@ def validate_nowcast_config(nowcast_config: NowcastConfig) -> None:
         sys.exit(1)
 
 
+def validate_solarsteps_config(nowcast_config: NowcastConfig) -> None:
+    """Validate that the SolarSTEPS cascade configuration is usable.
+
+    SolarSTEPS needs either an explicit number of cascade levels or the factor
+    between the scales of adjacent levels. Neither has a default because the
+    best value depends on the region and has to be found by optimisation.
+
+    Args:
+        nowcast_config: Instance of the NowcastConfig class
+        defined in config.py.
+
+    Raises:
+        SystemExit: If the configuration is missing or invalid.
+    """
+    n_levels = nowcast_config.n_cascade_levels
+    ratio = nowcast_config.cascade_scale_ratio
+
+    if n_levels is None and ratio is None:
+        logger.error(
+            "No SolarSTEPS cascade configuration. Set CASCADE_SCALE_RATIO (the "
+            "factor between the scales of adjacent cascade levels, greater than 1) "
+            "or N_CASCADE_LEVELS, as environment variables or in config.yaml. "
+            "Exiting.\n"
+        )
+        sys.exit(1)
+
+    if n_levels is not None and n_levels != 1 and n_levels < 3:
+        logger.error(
+            f"Invalid N_CASCADE_LEVELS={n_levels}: use 1 (no decomposition) or at "
+            "least 3. Exiting.\n"
+        )
+        sys.exit(1)
+
+    if n_levels is None and not ratio > 1:
+        logger.error(
+            f"CASCADE_SCALE_RATIO must be greater than 1, got {ratio}. Exiting.\n"
+        )
+        sys.exit(1)
+
+
 def validate_run_mode(run_mode: str, dataset_name: str) -> None:
     """Validate that the run mode is compatible with the dataset.
 

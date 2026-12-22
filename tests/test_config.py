@@ -19,6 +19,11 @@ _ENV_VARS = (
     "NOWCAST_DIRECTORY",
     "ALPHA",
     "BETA",
+    "NOISE_METHOD",
+    "NOISE_WIN_SIZE",
+    "NOISE_STD_WIN_SIZE",
+    "N_CASCADE_LEVELS",
+    "CASCADE_SCALE_RATIO",
     "PAST_STEPS",
     "FUTURE_STEPS",
     "INPUT_DATA_AVAILABILITY_DELAY_MINUTES",
@@ -164,6 +169,38 @@ class TestNowcastConfigPrecedence:
         config = NowcastConfig.from_env(overrides={"min_solar_elevation_degrees": 2.5})
 
         assert config.min_solar_elevation_degrees == pytest.approx(2.5)
+
+
+class TestCascadeLevelConfig:
+    def test_nothing_is_assumed_when_unset(self):
+        config = NowcastConfig.from_env()
+
+        assert config.n_cascade_levels is None
+        assert config.cascade_scale_ratio is None
+
+    def test_values_are_read_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("N_CASCADE_LEVELS", "5")
+        monkeypatch.setenv("CASCADE_SCALE_RATIO", "1.8")
+
+        config = NowcastConfig.from_env()
+
+        assert config.n_cascade_levels == 5
+        assert config.cascade_scale_ratio == 1.8
+
+    def test_values_are_read_from_the_overrides(self):
+        config = NowcastConfig.from_env(
+            overrides={"n_cascade_levels": 6, "cascade_scale_ratio": 2}
+        )
+
+        assert config.n_cascade_levels == 6
+        assert config.cascade_scale_ratio == 2.0
+
+    def test_environment_wins_over_overrides(self, monkeypatch):
+        monkeypatch.setenv("CASCADE_SCALE_RATIO", "3")
+
+        config = NowcastConfig.from_env(overrides={"cascade_scale_ratio": 2})
+
+        assert config.cascade_scale_ratio == 3.0
 
 
 class TestParseEnsembleStatistics:
