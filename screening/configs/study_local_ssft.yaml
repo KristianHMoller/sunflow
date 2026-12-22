@@ -1,0 +1,38 @@
+# Study 1 of 2: SolarSTEPS with local-SSFT noise (the paper's Table A3).
+#
+# The paper searched on a 103 x 241 grid with 0.02 degree pixels (about 1.84 km):
+#   AR order {1, 2}; s_h and s_std odd in [11, 101] pixels; cascade levels [4, 9].
+# Here these are given in physical units so that they carry over to another grid:
+#   windows 11..101 px  -> 20..186 km
+#   levels 4..9 on L=241 -> factor between adjacent levels 1.70 .. 3.31
+# On a larger domain or a finer grid the same factor needs more levels.
+name: local_ssft
+noise_method: local-SSFT
+algorithm: atpe        # the paper used Adaptive TPE (hyperopt); tpe and random also work
+max_evals: 50          # the paper used 50 evaluations for local-SSFT
+max_stages: 3          # stages run while the optimum sits at the edge of a range
+extend_factor: 1.5     # an edge-hit window bound moves out by this factor
+extend_levels: 2       # an edge-hit cascade bound moves out by this many levels
+edge_fraction: 0.1     # the outer 10 % of a range counts as the edge
+edge_top_k: 5
+seed: 0
+
+space:
+  ar_order: [1, 2]
+  noise_win_km: [20, 186]       # paper s_h, 11..101 px
+  noise_std_win_km: [20, 186]   # paper s_std, 11..101 px
+  scale_ratio: [1.70, 3.31]     # paper n_c 9..4 on its 241 pixel wide grid
+
+# Scored on the confirmation and test sets next to the tuned configurations.
+# The first entry is the anchor for the paired differences in the report.
+references:
+  - name: paper_notebook         # settings in the authors' Forecast.ipynb
+    ar_order: 1
+    noise_win_km: 165.6          # 90 px
+    noise_std_win_km: 27.6       # 15 px
+    scale_ratio: 1.983           # 7 levels on 241 px
+  - name: paper_optimum_local_ssft   # Table A3
+    ar_order: 1
+    noise_win_km: 23.9           # 13 px
+    noise_std_win_km: 86.5       # 47 px
+    scale_ratio: 1.983           # 7 levels on 241 px

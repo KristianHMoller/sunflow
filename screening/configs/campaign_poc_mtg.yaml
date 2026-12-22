@@ -1,0 +1,30 @@
+# Quick proof of concept on the MTG archive. NOT for deciding parameter values:
+# tiny sample sizes, small ensembles and few trials, so the numbers only show that the
+# whole chain works on real data.
+data:
+  root: /dmidata/projects/energivejr-data/mtg/knmi_mtgcpp_reproj_NW_EUROPE/2026
+  filename_format: "NetCDF4_sds_%Y-%m-%dT%H_%M_%SZ.nc"
+  # Model domain: the scored box plus a margin (4 deg west, 3 east, 2 north and south) for the
+  # clouds that move into it during the 2 h forecast; see campaign_template.yaml.
+  bbox: "4.0,52.5,18.3,59.8"
+  verification_bbox: "8.0,54.5,15.3,57.8"   # scored region: a box around Denmark incl. Bornholm
+
+sequences:
+  n_input: 4
+  horizon_minutes: 120                # 12 lead times at the 10 minute step
+  n_tuning: 12
+  n_confirmation: 6
+  n_test: 6
+  test_days_of_month: [5, 10]
+  min_sun_elevation_deg: 10
+  max_nan_fraction: 0.02
+  min_gap_steps: 16                   # sequences do not overlap
+  test_stride_steps: 16
+  seed: 0
+
+evaluation:
+  ensemble_members: 10                # as in the paper's optimisation
+  test_ensemble_members: 10           # the paper used 40 for its final test; raise for that
+  workers: 10
+
+workdir: ../work/poc_domain_wide

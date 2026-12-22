@@ -1,0 +1,42 @@
+# Campaign for the real archive. Edit root (and the time step, if it is not inferred).
+# The paper: 15 minute scans, 4 input maps and 16 output maps, 500 tuning sequences
+# with 10 members, 40 members for the final test, test days 5-10 of each month.
+data:
+  root: /path/to/archive              # searched recursively
+  filename_format: "NetCDF4_sds_%Y-%m-%dT%H_%M_%SZ.nc"   # UTC, strftime tokens
+  # Model domain: the scored box plus a margin for the clouds that move into it during the
+  # 2 h forecast. Measured on 24 sequences (Jul-Nov), the 99th percentile of the displacement
+  # over 2 h is 2.5 deg eastward, 1.75 westward, 0.9 northward and 0.4 southward; the margin
+  # is that plus 1 deg on every side as a safety (winter storms are faster): 4 deg west,
+  # 3 east, 2 north and south. The domain is also small enough for the small noise windows of
+  # the paper: SolarSTEPS' memory grows with the domain area divided by the window area (see
+  # the README).
+  bbox: "4.0,52.5,18.3,59.8"
+  verification_bbox: "8.0,54.5,15.3,57.8"   # scored region: a box around Denmark incl. Bornholm
+  sds_var: sds
+  sds_cs_var: sds_cs
+  lon_coord: x
+  lat_coord: y
+  # step_minutes: 10                  # inferred from the files if left out
+
+sequences:
+  n_input: 4
+  horizon_minutes: 120                # 2 h to save compute; the paper used 4 h (16 x 15 min)
+  n_tuning: 500
+  n_confirmation: 500
+  n_test: 1000
+  test_days_of_month: [5, 10]
+  min_sun_elevation_deg: 10
+  max_nan_fraction: 0.02
+  min_gap_steps: 4
+  test_stride_steps: 8
+  seed: 0
+
+evaluation:
+  ensemble_members: 10
+  test_ensemble_members: 40
+  csi_max: 1.2
+  input_noise: 1.0e-5
+  workers: null                       # all cores
+
+workdir: ../work/denmark

@@ -1,0 +1,11 @@
+# Three evaluations, to check the pipeline on the example data. Not a real study.
+name: pilot
+noise_method: local-SSFT
+algorithm: tpe
+max_evals: 3
+max_stages: 1
+space:
+  ar_order: [1, 2]
+  noise_win_km: [20, 186]
+  noise_std_win_km: [20, 186]
+  scale_ratio: [1.70, 3.31]

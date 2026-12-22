@@ -1,0 +1,30 @@
+# Study 2 of 2: SolarSTEPS with SSFT noise (the paper's Table A4).
+#
+# Paper: AR order {1, 2}; s_h odd in [11, 100] pixels; cascade levels [4, 9].
+# The optimum there was 9 levels, exactly at the upper bound, so this is the study
+# most likely to extend its range (scale ratio below 1.70).
+name: ssft
+noise_method: SSFT
+algorithm: atpe
+max_evals: 30          # the paper used 30 evaluations for SSFT
+max_stages: 3
+extend_factor: 1.5
+extend_levels: 2
+edge_fraction: 0.1
+edge_top_k: 5
+seed: 0
+
+space:
+  ar_order: [1, 2]
+  noise_win_km: [20, 186]       # paper s_h, 11..100 px
+  scale_ratio: [1.70, 3.31]     # paper n_c 9..4 on its 241 pixel wide grid
+
+references:
+  - name: paper_optimum_ssft     # Table A4: 43 px, 9 levels
+    ar_order: 1
+    noise_win_km: 79.1
+    scale_ratio: 1.703
+  - name: paper_table3_ssft      # Table 3 gives 35 px for the same model
+    ar_order: 1
+    noise_win_km: 64.4
+    scale_ratio: 1.703

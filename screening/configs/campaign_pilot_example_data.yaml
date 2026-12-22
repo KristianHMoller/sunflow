@@ -1,0 +1,23 @@
+# A tiny campaign on the example files in ../Satellite_data. Only a handful of short
+# sequences exist there, so this checks the pipeline end to end; it cannot tune anything.
+data:
+  root: ../../Satellite_data
+  filename_format: "NetCDF4_sds_%Y-%m-%dT%H_%M_%SZ.nc"
+  bbox: "4,50,18,62"
+  step_minutes: 10
+
+sequences:
+  n_input: 4
+  n_output: 4
+  n_tuning: 3
+  n_confirmation: 2
+  test_days_of_month: null
+  min_sun_elevation_deg: 5
+  min_gap_steps: 2
+  seed: 0
+
+evaluation:
+  ensemble_members: 4
+  workers: 4
+
+workdir: ../work/pilot

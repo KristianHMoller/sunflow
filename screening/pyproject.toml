@@ -1,0 +1,39 @@
+[project]
+name = "solarsteps-screening"
+version = "0.1.0"
+description = "Hyper-parameter screening for SolarSTEPS, following Carpentieri et al. (2023)"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.11",
+    "xarray>=2023.5.0",
+    "netCDF4>=1.6",
+    "pandas>=2.0",
+    "pyyaml>=6.0",
+    "matplotlib>=3.7",
+    "pvlib>=0.10.0",
+    "properscoring>=0.1",
+    "pysteps>=1.7.0,<2",  # 2.x changed the API that SolarSTEPS relies on
+    "opencv-python-headless>=4.5.0",
+    "hyperopt>=0.2.7",
+    "lightgbm>=4.0",
+    "scikit-learn>=1.3",
+    "SolarSTEPS @ git+https://github.com/dmidk/SolarSTEPS@200887701b70d42d37625e1587590d108b3c5ed0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.0"]
+
+[project.scripts]
+solarsteps-screening = "solarsteps_screening.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

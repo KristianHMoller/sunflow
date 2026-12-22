@@ -1,0 +1,29 @@
+# Proof of concept only: the paper's search ranges, but 6 trials per stage and 2 stages.
+name: poc_local_ssft
+noise_method: local-SSFT
+algorithm: atpe
+max_evals: 6
+max_stages: 2
+extend_factor: 1.5
+extend_levels: 2
+edge_fraction: 0.1
+edge_top_k: 3          # the paper-sized default is 5; with 6 trials, 3 is what "several" can mean
+seed: 0
+
+space:
+  ar_order: [1, 2]
+  noise_win_km: [20, 186]
+  noise_std_win_km: [20, 186]
+  scale_ratio: [1.70, 3.31]
+
+references:
+  - name: paper_notebook
+    ar_order: 1
+    noise_win_km: 165.6
+    noise_std_win_km: 27.6
+    scale_ratio: 1.983
+  - name: paper_optimum_local_ssft
+    ar_order: 1
+    noise_win_km: 23.9
+    noise_std_win_km: 86.5
+    scale_ratio: 1.983
