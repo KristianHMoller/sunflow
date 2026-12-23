@@ -121,7 +121,7 @@ interrupted run loses at most the evaluation in progress.
 | `estimate` | Times a few sampled configurations on your data and prints the cost of the whole campaign in core-hours. |
 | `search` | Runs the staged hyperopt search on the tuning sequences. |
 | `finalize` | Noise floor, confirmation and test. Writes `final.json`. |
-| `report` | `summary.md` and plots: convergence, response of the loss to each parameter, pairwise maps, nCRPS by lead time. |
+| `report` | `summary.md` and plots: convergence, response of the loss to each parameter, pairwise maps, nCRPS by lead time (figure, and tables for the confirmation and test sets). |
 | `synthetic` | Writes a small synthetic archive, for trying the chain and for the tests. |
 
 Output is in `workdir`: `cache/` (maps), `evals/` (one file per scored configuration and

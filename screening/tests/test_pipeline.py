@@ -87,6 +87,9 @@ def test_the_full_chain_produces_a_report(files, capsys):
     summary = (directory / "report" / "summary.md").read_text()
     for heading in ("## Stages and edge hits", "## Confirmation", "## Test", "Chosen"):
         assert heading in summary
+    for table in ("nCRPS by lead time (confirmation):", "nCRPS by lead time (test):"):
+        assert table in summary
+    assert "| lead (min) |" in summary and "| mean |" in summary
     for name in ("convergence.png", "response.png", "pairs.png", "test_by_lead.png"):
         assert (directory / "report" / name).stat().st_size > 1000
 

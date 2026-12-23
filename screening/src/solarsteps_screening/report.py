@@ -130,10 +130,43 @@ def plot_leads(entries: list[dict], leads_minutes: int, path: Path, title: str) 
     plt.close(fig)
 
 
+def _fmt(value) -> str:
+    """Numbers as they are read in a table: scores to 5 decimals, intervals as [a, b]."""
+    if isinstance(value, float):
+        return f"{value:.5f}"
+    if isinstance(value, (list, tuple)) and all(isinstance(v, float) for v in value):
+        return "[" + ", ".join(f"{v:.5f}" for v in value) + "]"
+    if isinstance(value, dict) and set(value) == {"mean", "ci"}:
+        return f"{_fmt(value['mean'])} {_fmt(value['ci'])}"
+    return str(value)
+
+
 def _table(rows: list[dict], columns: list[str]) -> list[str]:
     lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for row in rows:
-        lines.append("| " + " | ".join(str(row.get(c, "")) for c in columns) + " |")
+        lines.append("| " + " | ".join(_fmt(row.get(c, "")) for c in columns) + " |")
+    return lines
+
+
+def lead_table(entries: list[dict], lead_step_minutes: int) -> list[str]:
+    """nCRPS per lead time (rows) for each configuration (columns); lowest in bold."""
+    columns = [e["name"] for e in entries]
+    values = np.array([e["by_lead"] for e in entries], dtype=float)  # (config, lead)
+    lines = [
+        "| lead (min) | " + " | ".join(columns) + " |",
+        "|---|" + "---|" * len(columns),
+    ]
+
+    def row(label: str, series: np.ndarray) -> str:
+        best = np.nanargmin(series) if np.isfinite(series).any() else None
+        cells = [
+            f"**{v:.5f}**" if i == best else f"{v:.5f}" for i, v in enumerate(series)
+        ]
+        return f"| {label} | " + " | ".join(cells) + " |"
+
+    for lead in range(values.shape[1]):
+        lines.append(row(str((lead + 1) * lead_step_minutes), values[:, lead]))
+    lines.append(row("mean", np.nanmean(values, axis=1)))
     return lines
 
 
@@ -220,13 +253,18 @@ def write_report(campaign: CampaignConfig, study: StudyConfig, step_minutes: int
             "",
         ]
         lines += _table(final["confirmation"], ["name", "loss", "ci", "params"])
+        if all("by_lead" in e for e in final["confirmation"]):
+            lines += ["", "nCRPS by lead time (confirmation):", ""]
+            lines += lead_table(final["confirmation"], step_minutes)
         if final["test"]:
             lines += ["", "## Test", ""]
             lines += _table(
                 final["test"], ["name", "loss", "ci", "diff_vs_reference", "params"]
             )
-            plot_leads(final["test"], step_minutes, out / "test_by_lead.png", "Test set")
+            lines += ["", "nCRPS by lead time (test):", ""]
+            lines += lead_table(final["test"], step_minutes)
             lines += ["", "![test by lead](test_by_lead.png)"]
+            plot_leads(final["test"], step_minutes, out / "test_by_lead.png", "Test set")
         lines += [
             "",
             f"## Chosen: {final['chosen']}",
